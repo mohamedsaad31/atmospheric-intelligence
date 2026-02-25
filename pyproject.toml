@@ -1,0 +1,77 @@
+[build-system]
+requires = ["setuptools>=61.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "atmospheric-intelligence"
+version = "0.1.0"
+description = "AI-powered weather analytics platform with predictive modeling and climate visualization"
+readme = "README.md"
+requires-python = ">=3.9"
+license = {text = "MIT"}
+authors = [
+    {name = "Atmospheric Intelligence Team", email = "team@atmospheric-intel.io"}
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Topic :: Scientific/Engineering :: Atmospheric Science",
+]
+keywords = ["weather", "forecasting", "machine-learning", "climate", "analytics"]
+dependencies = [
+    "numpy>=1.24.0",
+    "pandas>=2.0.0",
+    "scikit-learn>=1.3.0",
+    "tensorflow>=2.13.0",
+    "xarray>=2023.6.0",
+    "netCDF4>=1.6.0",
+    "requests>=2.31.0",
+    "aiohttp>=3.8.0",
+    "pyyaml>=6.0",
+    "click>=8.1.0",
+    "pydantic>=2.0.0",
+    "spacy>=3.6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4.0",
+    "pytest-asyncio>=0.21.0",
+    "black>=23.7.0",
+    "mypy>=1.5.0",
+    "ruff>=0.0.285",
+]
+visualization = [
+    "plotly>=5.15.0",
+    "dash>=2.11.0",
+    "three.js>=0.154.0",
+]
+
+[project.scripts]
+atmospheric-intelligence = "atmospheric_intelligence.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/atmospheric-intelligence/atmospheric-intelligence"
+Documentation = "https://docs.atmospheric-intel.io"
+Repository = "https://github.com/atmospheric-intelligence/atmospheric-intelligence"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.black]
+line-length = 88
+target-version = ["py39", "py310", "py311"]
+
+[tool.ruff]
+line-length = 88
+select = ["E", "F", "W", "I", "N"]
+
+[tool.mypy]
+python_version = "3.9"
+warn_return_any = true
+warn_unused_configs = true
