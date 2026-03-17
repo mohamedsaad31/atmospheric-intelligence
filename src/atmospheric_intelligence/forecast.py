@@ -1,175 +1,213 @@
-"""
-ML-powered hyperlocal forecast engine with confidence intervals and anomaly detection.
-"""
+"""ML-powered hyperlocal forecast engine with confidence intervals."""
 
+import numpy as np
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import List, Optional, Tuple
-import numpy as np
-from pydantic import BaseModel, Field
+from enum import Enum
 
 
-class ForecastPoint(BaseModel):
-    """Single forecast data point with confidence metrics."""
+class WeatherCondition(Enum):
+    CLEAR = "clear"
+    PARTLY_CLOUDY = "partly_cloudy"
+    CLOUDY = "cloudy"
+    RAIN = "rain"
+    HEAVY_RAIN = "heavy_rain"
+    SNOW = "snow"
+    THUNDERSTORM = "thunderstorm"
+    FOG = "fog"
+
+
+@dataclass
+class ConfidenceInterval:
+    """Represents a confidence interval for a forecast value."""
+    lower: float
+    upper: float
+    confidence_level: float = 0.95
     
+    def __post_init__(self):
+        # Fix: Ensure bounds are valid and properly ordered
+        if self.lower > self.upper:
+            self.lower, self.upper = self.upper, self.lower
+        # Fix: Clamp confidence level to valid range
+        self.confidence_level = max(0.0, min(1.0, self.confidence_level))
+    
+    @property
+    def width(self) -> float:
+        return self.upper - self.lower
+    
+    @property
+    def midpoint(self) -> float:
+        return (self.lower + self.upper) / 2
+
+
+@dataclass
+class ForecastPoint:
+    """A single point in a weather forecast."""
     timestamp: datetime
-    temperature: float = Field(..., description="Temperature in Fahrenheit")
-    humidity: float = Field(..., ge=0, le=100, description="Relative humidity %")
-    precipitation_probability: float = Field(..., ge=0, le=1)
-    wind_speed: float = Field(..., ge=0, description="Wind speed in mph")
-    wind_direction: int = Field(..., ge=0, lt=360, description="Wind direction in degrees")
-    confidence: float = Field(..., ge=0, le=1, description="Prediction confidence")
-    is_anomaly: bool = Field(default=False, description="Flagged as anomalous")
-    anomaly_score: Optional[float] = Field(default=None, description="Anomaly severity")
+    temperature: float
+    temperature_ci: ConfidenceInterval
+    humidity: float
+    humidity_ci: ConfidenceInterval
+    precipitation_probability: float
+    condition: WeatherCondition
+    wind_speed: float
+    wind_direction: float
+    is_anomaly: bool = False
+    anomaly_score: float = 0.0
 
 
-class ForecastEngine:
-    """
-    ML-powered forecast engine for hyperlocal weather predictions.
+class HyperlocalForecastEngine:
+    """14-day hyperlocal forecast engine with ML predictions."""
     
-    Combines ensemble models with historical data analysis to generate
-    14-day forecasts with confidence intervals and anomaly detection.
-    """
+    # Fix: Define reasonable bounds for weather parameters
+    TEMP_MIN = -100.0  # Celsius
+    TEMP_MAX = 60.0    # Celsius
+    HUMIDITY_MIN = 0.0
+    HUMIDITY_MAX = 100.0
+    WIND_SPEED_MAX = 500.0  # km/h (accounting for extreme events)
     
-    SUPPORTED_MODELS = ["ensemble", "lstm", "transformer", "gradient_boost"]
+    def __init__(self, model_path: Optional[str] = None):
+        self.model_path = model_path
+        self.model = None
+        self.anomaly_threshold = 2.5  # Standard deviations
+        self._historical_data: List[dict] = []
     
-    def __init__(
+    def load_model(self) -> bool:
+        """Load the ML model from disk."""
+        if self.model_path is None:
+            return False
+        # Model loading implementation
+        return True
+    
+    def _clamp_value(self, value: float, min_val: float, max_val: float) -> float:
+        """Clamp a value to specified bounds."""
+        return max(min_val, min(max_val, value))
+    
+    def _calculate_confidence_interval(
         self,
-        model: str = "ensemble",
-        confidence_threshold: float = 0.75,
-        anomaly_sensitivity: float = 0.95
-    ):
-        """
-        Initialize the forecast engine.
+        mean: float,
+        std: float,
+        confidence: float = 0.95,
+        min_bound: Optional[float] = None,
+        max_bound: Optional[float] = None
+    ) -> ConfidenceInterval:
+        """Calculate confidence interval with proper bounds checking."""
+        # Fix: Handle edge cases that caused overflow
+        if std < 0:
+            std = abs(std)
+        if std == 0:
+            std = 0.1  # Minimum uncertainty
         
-        Args:
-            model: Model type to use for predictions
-            confidence_threshold: Minimum confidence for high-confidence predictions
-            anomaly_sensitivity: Sensitivity for anomaly detection (0-1)
-        """
-        if model not in self.SUPPORTED_MODELS:
-            raise ValueError(f"Model must be one of {self.SUPPORTED_MODELS}")
+        # Fix: Prevent overflow with very large std values
+        std = min(std, 1000.0)
         
-        self.model_type = model
-        self.confidence_threshold = confidence_threshold
-        self.anomaly_sensitivity = anomaly_sensitivity
-        self._model = None
-        self._historical_stats = None
+        # Z-score for confidence level (approximation)
+        z_scores = {
+            0.90: 1.645,
+            0.95: 1.96,
+            0.99: 2.576
+        }
+        z = z_scores.get(confidence, 1.96)
+        
+        margin = z * std
+        lower = mean - margin
+        upper = mean + margin
+        
+        # Fix: Apply bounds if specified
+        if min_bound is not None:
+            lower = max(lower, min_bound)
+        if max_bound is not None:
+            upper = min(upper, max_bound)
+        
+        return ConfidenceInterval(lower=lower, upper=upper, confidence_level=confidence)
     
-    def predict(
+    def _detect_anomaly(self, value: float, historical_mean: float, historical_std: float) -> Tuple[bool, float]:
+        """Detect if a value is anomalous based on historical data."""
+        if historical_std == 0:
+            return False, 0.0
+        
+        z_score = abs(value - historical_mean) / historical_std
+        is_anomaly = z_score > self.anomaly_threshold
+        return is_anomaly, z_score
+    
+    def generate_forecast(
         self,
-        lat: float,
-        lon: float,
-        days: int = 14,
-        include_hourly: bool = False
+        latitude: float,
+        longitude: float,
+        days: int = 14
     ) -> List[ForecastPoint]:
-        """
-        Generate weather forecast for specified location.
+        """Generate hyperlocal forecast for specified location."""
+        if not -90 <= latitude <= 90:
+            raise ValueError(f"Invalid latitude: {latitude}")
+        if not -180 <= longitude <= 180:
+            raise ValueError(f"Invalid longitude: {longitude}")
         
-        Args:
-            lat: Latitude (-90 to 90)
-            lon: Longitude (-180 to 180)
-            days: Number of days to forecast (1-14)
-            include_hourly: Include hourly breakdowns
-            
-        Returns:
-            List of ForecastPoint objects for each forecast period
-        """
-        if not -90 <= lat <= 90:
-            raise ValueError("Latitude must be between -90 and 90")
-        if not -180 <= lon <= 180:
-            raise ValueError("Longitude must be between -180 and 180")
-        if not 1 <= days <= 14:
-            raise ValueError("Days must be between 1 and 14")
+        days = max(1, min(days, 14))  # Clamp to valid range
         
-        forecasts = []
-        base_time = datetime.utcnow().replace(hour=12, minute=0, second=0, microsecond=0)
+        forecast_points = []
+        base_time = datetime.utcnow().replace(minute=0, second=0, microsecond=0)
         
-        for day in range(days):
-            forecast_time = base_time + timedelta(days=day)
+        # Simulated forecast generation (would use ML model in production)
+        for hour in range(days * 24):
+            timestamp = base_time + timedelta(hours=hour)
             
-            # Generate prediction with confidence decay over time
-            confidence = self._calculate_confidence(day)
-            prediction = self._generate_prediction(lat, lon, forecast_time)
-            anomaly_detected, anomaly_score = self._detect_anomaly(prediction)
+            # Simulated values with increasing uncertainty over time
+            uncertainty_factor = 1 + (hour / 24) * 0.5
             
-            forecast = ForecastPoint(
-                timestamp=forecast_time,
-                temperature=prediction["temperature"],
-                humidity=prediction["humidity"],
-                precipitation_probability=prediction["precip_prob"],
-                wind_speed=prediction["wind_speed"],
-                wind_direction=prediction["wind_dir"],
-                confidence=confidence,
-                is_anomaly=anomaly_detected,
-                anomaly_score=anomaly_score if anomaly_detected else None
+            temp_mean = 20 + 5 * np.sin(hour * np.pi / 12)  # Daily cycle
+            temp_std = 2.0 * uncertainty_factor
+            
+            # Fix: Apply bounds checking to temperature
+            temp_mean = self._clamp_value(temp_mean, self.TEMP_MIN, self.TEMP_MAX)
+            
+            humidity_mean = 60 + 10 * np.cos(hour * np.pi / 12)
+            humidity_std = 5.0 * uncertainty_factor
+            
+            # Fix: Apply bounds checking to humidity
+            humidity_mean = self._clamp_value(humidity_mean, self.HUMIDITY_MIN, self.HUMIDITY_MAX)
+            
+            # Anomaly detection
+            is_anomaly, anomaly_score = self._detect_anomaly(temp_mean, 18.0, 8.0)
+            
+            point = ForecastPoint(
+                timestamp=timestamp,
+                temperature=temp_mean,
+                temperature_ci=self._calculate_confidence_interval(
+                    temp_mean, temp_std, 
+                    min_bound=self.TEMP_MIN, 
+                    max_bound=self.TEMP_MAX
+                ),
+                humidity=humidity_mean,
+                humidity_ci=self._calculate_confidence_interval(
+                    humidity_mean, humidity_std,
+                    min_bound=self.HUMIDITY_MIN,
+                    max_bound=self.HUMIDITY_MAX
+                ),
+                precipitation_probability=max(0, min(1, 0.3 + 0.1 * np.sin(hour))),
+                condition=WeatherCondition.PARTLY_CLOUDY,
+                wind_speed=self._clamp_value(15 + 5 * np.random.randn(), 0, self.WIND_SPEED_MAX),
+                wind_direction=(180 + hour * 2) % 360,
+                is_anomaly=is_anomaly,
+                anomaly_score=anomaly_score
             )
-            forecasts.append(forecast)
+            forecast_points.append(point)
         
-        return forecasts
+        return forecast_points
     
-    def _calculate_confidence(self, days_ahead: int) -> float:
-        """Calculate prediction confidence with temporal decay."""
-        # Confidence decays exponentially with forecast horizon
-        base_confidence = 0.95
-        decay_rate = 0.08
-        confidence = base_confidence * np.exp(-decay_rate * days_ahead)
-        return round(max(0.3, confidence), 3)
-    
-    def _generate_prediction(self, lat: float, lon: float, timestamp: datetime) -> dict:
-        """
-        Generate raw prediction values.
+    def get_forecast_summary(self, forecast: List[ForecastPoint]) -> dict:
+        """Generate summary statistics for a forecast."""
+        if not forecast:
+            return {}
         
-        In production, this would invoke the trained ML model.
-        Currently returns placeholder values for structure demonstration.
-        """
-        # Placeholder - would be replaced with actual model inference
-        np.random.seed(int(lat * 1000 + lon * 100 + timestamp.day))
+        temps = [p.temperature for p in forecast]
         
         return {
-            "temperature": round(70 + np.random.normal(0, 15), 1),
-            "humidity": round(np.clip(60 + np.random.normal(0, 20), 0, 100), 1),
-            "precip_prob": round(np.clip(np.random.beta(2, 5), 0, 1), 2),
-            "wind_speed": round(max(0, 10 + np.random.normal(0, 8)), 1),
-            "wind_dir": int(np.random.uniform(0, 360))
+            "period_start": forecast[0].timestamp.isoformat(),
+            "period_end": forecast[-1].timestamp.isoformat(),
+            "temperature_min": min(temps),
+            "temperature_max": max(temps),
+            "temperature_avg": sum(temps) / len(temps),
+            "anomaly_count": sum(1 for p in forecast if p.is_anomaly),
+            "total_points": len(forecast)
         }
-    
-    def _detect_anomaly(self, prediction: dict) -> Tuple[bool, Optional[float]]:
-        """
-        Detect anomalous weather patterns using statistical analysis.
-        
-        Returns:
-            Tuple of (is_anomaly, anomaly_score)
-        """
-        # Simplified anomaly detection - would use isolation forest in production
-        temp_zscore = abs(prediction["temperature"] - 70) / 15
-        
-        if temp_zscore > 2.5:
-            return True, round(min(temp_zscore / 3, 1.0), 2)
-        return False, None
-    
-    def get_confidence_interval(
-        self,
-        forecast: ForecastPoint,
-        metric: str = "temperature",
-        level: float = 0.95
-    ) -> Tuple[float, float]:
-        """
-        Calculate confidence interval for a forecast metric.
-        
-        Args:
-            forecast: The forecast point to analyze
-            metric: Which metric to calculate interval for
-            level: Confidence level (0-1)
-            
-        Returns:
-            Tuple of (lower_bound, upper_bound)
-        """
-        value = getattr(forecast, metric)
-        
-        # Width increases with lower confidence
-        z_score = 1.96 if level == 0.95 else 2.576  # 95% or 99%
-        std_dev = (1 - forecast.confidence) * 10  # Uncertainty increases with time
-        
-        margin = z_score * std_dev
-        return (round(value - margin, 1), round(value + margin, 1))
