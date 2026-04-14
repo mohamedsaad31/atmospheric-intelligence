@@ -1,19 +1,27 @@
-"""
-Atmospheric Intelligence - AI-powered weather analytics platform.
+"""Atmospheric Intelligence - AI-powered weather analytics platform.
 
-This package provides tools for hyperlocal weather forecasting,
-climate pattern analysis, and IoT sensor integration.
+This package provides predictive modeling, climate pattern visualization,
+and personalized microclimate monitoring capabilities.
 """
 
-from atmospheric_intelligence.forecast import ForecastEngine
-from atmospheric_intelligence.climate import ClimateAnalyzer
-from atmospheric_intelligence.sensors import SensorHub
-from atmospheric_intelligence.alerts import AlertSystem
+from atmospheric_intelligence.forecast import (
+    ForecastEngine,
+    ForecastResult,
+    AnomalyType,
+)
+from atmospheric_intelligence.alerts import (
+    AlertSystem,
+    Alert,
+    AlertPriority,
+)
 
 __version__ = "0.1.0"
+__author__ = "Atmospheric Intelligence Team"
 __all__ = [
     "ForecastEngine",
-    "ClimateAnalyzer", 
-    "SensorHub",
+    "ForecastResult",
+    "AnomalyType",
     "AlertSystem",
+    "Alert",
+    "AlertPriority",
 ]

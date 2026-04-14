@@ -1,296 +1,250 @@
-"""Natural language processing alert system for weather condition triggers."""
+"""Natural language processing alert system for weather conditions.
+
+This module provides a customizable alert system that uses NLP to parse
+user-defined weather condition triggers and generate appropriate alerts.
+"""
+
+from __future__ import annotations
 
 import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Optional, Callable
-import uuid
 
 
 class AlertPriority(Enum):
-    """Alert priority levels."""
+    """Priority levels for weather alerts."""
+
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
     CRITICAL = "critical"
 
-
-class AlertStatus(Enum):
-    """Alert status states."""
-    ACTIVE = "active"
-    TRIGGERED = "triggered"
-    SNOOZED = "snoozed"
-    DISABLED = "disabled"
-
-
-@dataclass
-class WeatherCondition:
-    """Represents a parsed weather condition from natural language."""
-    parameter: str
-    operator: str
-    value: float
-    unit: Optional[str] = None
-    
-    def evaluate(self, current_value: float) -> bool:
-        """Evaluate if the condition is met."""
-        operators = {
-            ">": lambda a, b: a > b,
-            ">=": lambda a, b: a >= b,
-            "<": lambda a, b: a < b,
-            "<=": lambda a, b: a <= b,
-            "==": lambda a, b: abs(a - b) < 0.01,
-            "!=": lambda a, b: abs(a - b) >= 0.01,
-        }
-        op_func = operators.get(self.operator)
-        if op_func:
-            return op_func(current_value, self.value)
-        return False
+    def __lt__(self, other: AlertPriority) -> bool:
+        """Compare priority levels for sorting."""
+        priority_order = [self.LOW, self.MEDIUM, self.HIGH, self.CRITICAL]
+        return priority_order.index(self) < priority_order.index(other)
 
 
 @dataclass
 class Alert:
-    """Weather alert configuration."""
-    id: str
-    name: str
-    natural_query: str
-    conditions: list[WeatherCondition]
+    """Represents a weather alert with associated metadata.
+
+    Attributes:
+        id: Unique identifier for the alert.
+        condition: The weather condition that triggered the alert.
+        message: Human-readable alert message.
+        priority: Priority level of the alert.
+        created_at: Timestamp when the alert was created.
+        acknowledged: Whether the alert has been acknowledged.
+        location: Optional location identifier for the alert.
+    """
+
+    condition: str
+    message: str
     priority: AlertPriority = AlertPriority.MEDIUM
-    status: AlertStatus = AlertStatus.ACTIVE
     created_at: datetime = field(default_factory=datetime.now)
-    last_triggered: Optional[datetime] = None
-    cooldown_minutes: int = 60
-    notification_channels: list[str] = field(default_factory=list)
-    
-    def can_trigger(self) -> bool:
-        """Check if alert can be triggered based on cooldown."""
-        if self.status != AlertStatus.ACTIVE:
-            return False
-        if self.last_triggered is None:
-            return True
-        elapsed = (datetime.now() - self.last_triggered).total_seconds() / 60
-        return elapsed >= self.cooldown_minutes
+    acknowledged: bool = False
+    location: Optional[str] = None
+    id: str = field(default_factory=lambda: str(uuid.uuid4())[:8])
+
+    def acknowledge(self) -> None:
+        """Mark the alert as acknowledged."""
+        self.acknowledged = True
+
+    def to_dict(self) -> dict:
+        """Convert alert to dictionary representation.
+
+        Returns:
+            Dictionary containing all alert fields.
+        """
+        return {
+            "id": self.id,
+            "condition": self.condition,
+            "message": self.message,
+            "priority": self.priority.value,
+            "created_at": self.created_at.isoformat(),
+            "acknowledged": self.acknowledged,
+            "location": self.location,
+        }
 
 
-class NaturalLanguageParser:
-    """Parse natural language weather queries into structured conditions."""
-    
-    PARAMETER_PATTERNS = {
-        "temperature": [r"temp(?:erature)?", r"degrees?"],
-        "humidity": [r"humid(?:ity)?", r"moisture"],
-        "wind_speed": [r"wind(?:\s+speed)?", r"gusts?"],
-        "precipitation": [r"rain", r"precip(?:itation)?", r"rainfall"],
-        "pressure": [r"pressure", r"barometer"],
-        "uv_index": [r"uv(?:\s+index)?", r"ultraviolet"],
-        "visibility": [r"visibility", r"visible"],
-        "cloud_cover": [r"cloud(?:s|\s+cover)?", r"overcast"],
+@dataclass
+class AlertRule:
+    """Defines a rule for generating alerts based on conditions."""
+
+    name: str
+    pattern: str
+    priority: AlertPriority
+    message_template: str
+    enabled: bool = True
+
+
+class AlertSystem:
+    """NLP-powered alert system for weather condition monitoring.
+
+    Parses natural language queries to create weather condition triggers
+    and generates alerts when conditions are met.
+
+    Attributes:
+        rules: List of active alert rules.
+        alerts: List of generated alerts.
+        callbacks: Functions to call when alerts are triggered.
+    """
+
+    # NLP patterns for condition parsing
+    CONDITION_PATTERNS: dict[str, re.Pattern] = {
+        "temperature_above": re.compile(
+            r"temp(?:erature)?\s*(?:above|>|greater than)\s*(\d+)",
+            re.IGNORECASE,
+        ),
+        "temperature_below": re.compile(
+            r"temp(?:erature)?\s*(?:below|<|less than)\s*(\d+)",
+            re.IGNORECASE,
+        ),
+        "rain": re.compile(
+            r"\b(rain|raining|precipitation|shower)\b",
+            re.IGNORECASE,
+        ),
+        "wind_speed": re.compile(
+            r"wind\s*(?:speed)?\s*(?:above|>|exceeds?)\s*(\d+)",
+            re.IGNORECASE,
+        ),
+        "humidity": re.compile(
+            r"humidity\s*(?:above|>|greater than)\s*(\d+)",
+            re.IGNORECASE,
+        ),
     }
-    
-    OPERATOR_PATTERNS = {
-        ">=": [r"at least", r"minimum", r"no less than", r">="],
-        "<=": [r"at most", r"maximum", r"no more than", r"<="],
-        ">": [r"(?:more|greater|higher|above|over|exceeds?)\s+(?:than)?", r">"],
-        "<": [r"(?:less|lower|below|under)\s+(?:than)?", r"<"],
-        "==": [r"exactly", r"equals?", r"is", r"=="],
-        "!=": [r"not", r"isn't", r"!="],
-    }
-    
-    UNIT_CONVERSIONS = {
-        "fahrenheit": ("temperature", lambda x: (x - 32) * 5 / 9),
-        "celsius": ("temperature", lambda x: x),
-        "mph": ("wind_speed", lambda x: x * 1.60934),
-        "kph": ("wind_speed", lambda x: x),
-        "kmh": ("wind_speed", lambda x: x),
-        "inches": ("precipitation", lambda x: x * 25.4),
-        "mm": ("precipitation", lambda x: x),
-        "percent": ("humidity", lambda x: x),
-        "%": ("humidity", lambda x: x),
-    }
-    
-    def parse(self, query: str) -> list[WeatherCondition]:
-        """Parse natural language query into weather conditions."""
-        query = query.lower().strip()
-        conditions = []
-        
-        # Split on 'and' or 'or' for multiple conditions
-        parts = re.split(r"\s+(?:and|or|,)\s+", query)
-        
-        for part in parts:
-            condition = self._parse_single_condition(part)
-            if condition:
-                conditions.append(condition)
-        
-        return conditions
-    
-    def _parse_single_condition(self, text: str) -> Optional[WeatherCondition]:
-        """Parse a single condition from text."""
-        parameter = self._extract_parameter(text)
-        if not parameter:
-            return None
-        
-        operator = self._extract_operator(text)
-        value, unit = self._extract_value_and_unit(text)
-        
-        if value is None:
-            return None
-        
-        # Apply unit conversion if needed
-        if unit and unit in self.UNIT_CONVERSIONS:
-            param_type, converter = self.UNIT_CONVERSIONS[unit]
-            value = converter(value)
-        
-        return WeatherCondition(
-            parameter=parameter,
-            operator=operator,
-            value=value,
-            unit=unit
-        )
-    
-    def _extract_parameter(self, text: str) -> Optional[str]:
-        """Extract weather parameter from text."""
-        for param, patterns in self.PARAMETER_PATTERNS.items():
-            for pattern in patterns:
-                if re.search(pattern, text, re.IGNORECASE):
-                    return param
+
+    def __init__(self) -> None:
+        """Initialize the alert system with empty collections."""
+        self.rules: list[AlertRule] = []
+        self.alerts: list[Alert] = []
+        self.callbacks: list[Callable[[Alert], None]] = []
+
+    def parse_condition(self, natural_query: str) -> Optional[dict]:
+        """Parse a natural language query into a structured condition.
+
+        Supports queries like:
+        - "temperature above 30"
+        - "when it's raining"
+        - "wind speed exceeds 50"
+        - "humidity greater than 80"
+
+        Args:
+            natural_query: Natural language condition description.
+
+        Returns:
+            Dictionary with condition type and parameters, or None if
+            the query couldn't be parsed.
+        """
+        query = natural_query.strip().lower()
+
+        for condition_type, pattern in self.CONDITION_PATTERNS.items():
+            match = pattern.search(query)
+            if match:
+                return self._build_condition(condition_type, match)
+
         return None
-    
-    def _extract_operator(self, text: str) -> str:
-        """Extract comparison operator from text."""
-        for op, patterns in self.OPERATOR_PATTERNS.items():
-            for pattern in patterns:
-                if re.search(pattern, text, re.IGNORECASE):
-                    return op
-        return ">="  # Default to 'at least'
-    
-    def _extract_value_and_unit(self, text: str) -> tuple[Optional[float], Optional[str]]:
-        """Extract numeric value and unit from text."""
-        # Pattern to match numbers (including decimals) followed by optional unit
-        pattern = r"(-?\d+\.?\d*)\s*(fahrenheit|celsius|mph|kph|kmh|inches|mm|percent|%|°[fc])?"
-        match = re.search(pattern, text, re.IGNORECASE)
-        
-        if match:
-            value = float(match.group(1))
-            unit = match.group(2).lower() if match.group(2) else None
-            
-            # Normalize unit names
-            if unit == "°f":
-                unit = "fahrenheit"
-            elif unit == "°c":
-                unit = "celsius"
-            
-            return value, unit
-        
-        return None, None
 
+    def _build_condition(
+        self,
+        condition_type: str,
+        match: re.Match,
+    ) -> dict:
+        """Build a condition dictionary from a regex match."""
+        groups = match.groups()
+        threshold = int(groups[0]) if groups and groups[0].isdigit() else None
 
-class AlertManager:
-    """Manages weather alerts and their evaluation."""
-    
-    def __init__(self):
-        self.alerts: dict[str, Alert] = {}
-        self.parser = NaturalLanguageParser()
-        self._notification_handlers: dict[str, Callable] = {}
-    
+        return {
+            "type": condition_type,
+            "threshold": threshold,
+            "raw_match": match.group(0),
+        }
+
     def create_alert(
         self,
-        name: str,
-        natural_query: str,
+        condition: str,
         priority: AlertPriority = AlertPriority.MEDIUM,
-        cooldown_minutes: int = 60,
-        notification_channels: Optional[list[str]] = None
+        location: Optional[str] = None,
     ) -> Alert:
-        """Create a new alert from natural language query."""
-        conditions = self.parser.parse(natural_query)
-        
-        if not conditions:
-            raise ValueError(f"Could not parse any conditions from: {natural_query}")
-        
+        """Create and register a new alert.
+
+        Args:
+            condition: Description of the triggering condition.
+            priority: Priority level for the alert.
+            location: Optional location identifier.
+
+        Returns:
+            The newly created Alert object.
+        """
+        message = self._generate_message(condition, priority)
         alert = Alert(
-            id=str(uuid.uuid4()),
-            name=name,
-            natural_query=natural_query,
-            conditions=conditions,
+            condition=condition,
+            message=message,
             priority=priority,
-            cooldown_minutes=cooldown_minutes,
-            notification_channels=notification_channels or ["default"]
+            location=location,
         )
-        
-        self.alerts[alert.id] = alert
+        self.alerts.append(alert)
+        self._notify_callbacks(alert)
         return alert
-    
-    def evaluate_alerts(self, current_conditions: dict[str, float]) -> list[Alert]:
-        """Evaluate all active alerts against current conditions."""
-        triggered = []
-        
-        for alert in self.alerts.values():
-            if not alert.can_trigger():
-                continue
-            
-            all_conditions_met = True
-            for condition in alert.conditions:
-                if condition.parameter not in current_conditions:
-                    all_conditions_met = False
-                    break
-                
-                current_value = current_conditions[condition.parameter]
-                if not condition.evaluate(current_value):
-                    all_conditions_met = False
-                    break
-            
-            if all_conditions_met:
-                alert.last_triggered = datetime.now()
-                alert.status = AlertStatus.TRIGGERED
-                triggered.append(alert)
-                self._send_notifications(alert, current_conditions)
-        
-        return triggered
-    
-    def register_notification_handler(
+
+    def _generate_message(self, condition: str, priority: AlertPriority) -> str:
+        """Generate a human-readable alert message."""
+        priority_prefix = {
+            AlertPriority.LOW: "Notice",
+            AlertPriority.MEDIUM: "Advisory",
+            AlertPriority.HIGH: "Warning",
+            AlertPriority.CRITICAL: "CRITICAL ALERT",
+        }
+        prefix = priority_prefix.get(priority, "Alert")
+        return f"{prefix}: Weather condition detected - {condition}"
+
+    def _notify_callbacks(self, alert: Alert) -> None:
+        """Notify all registered callbacks about a new alert."""
+        for callback in self.callbacks:
+            try:
+                callback(alert)
+            except Exception:
+                # Log error but don't break alert processing
+                pass
+
+    def register_callback(self, callback: Callable[[Alert], None]) -> None:
+        """Register a callback function for new alerts.
+
+        Args:
+            callback: Function to call when an alert is created.
+        """
+        if callback not in self.callbacks:
+            self.callbacks.append(callback)
+
+    def get_active_alerts(
         self,
-        channel: str,
-        handler: Callable[[Alert, dict], None]
-    ) -> None:
-        """Register a notification handler for a channel."""
-        self._notification_handlers[channel] = handler
-    
-    def _send_notifications(self, alert: Alert, conditions: dict[str, float]) -> None:
-        """Send notifications for triggered alert."""
-        for channel in alert.notification_channels:
-            if channel in self._notification_handlers:
-                self._notification_handlers[channel](alert, conditions)
-    
-    def get_alert(self, alert_id: str) -> Optional[Alert]:
-        """Get alert by ID."""
-        return self.alerts.get(alert_id)
-    
-    def delete_alert(self, alert_id: str) -> bool:
-        """Delete an alert."""
-        if alert_id in self.alerts:
-            del self.alerts[alert_id]
-            return True
-        return False
-    
-    def snooze_alert(self, alert_id: str, minutes: int = 60) -> bool:
-        """Snooze an alert for specified minutes."""
-        alert = self.alerts.get(alert_id)
-        if alert:
-            alert.status = AlertStatus.SNOOZED
-            alert.last_triggered = datetime.now()
-            alert.cooldown_minutes = minutes
-            return True
-        return False
-    
-    def list_alerts(
-        self,
-        status: Optional[AlertStatus] = None,
-        priority: Optional[AlertPriority] = None
+        priority: Optional[AlertPriority] = None,
     ) -> list[Alert]:
-        """List alerts with optional filtering."""
-        alerts = list(self.alerts.values())
-        
-        if status:
-            alerts = [a for a in alerts if a.status == status]
-        if priority:
-            alerts = [a for a in alerts if a.priority == priority]
-        
-        return sorted(alerts, key=lambda a: a.created_at, reverse=True)
+        """Get all unacknowledged alerts, optionally filtered by priority.
+
+        Args:
+            priority: Optional priority level to filter by.
+
+        Returns:
+            List of active (unacknowledged) alerts.
+        """
+        active = [a for a in self.alerts if not a.acknowledged]
+
+        if priority is not None:
+            active = [a for a in active if a.priority == priority]
+
+        return sorted(active, key=lambda a: a.priority, reverse=True)
+
+    def clear_acknowledged(self) -> int:
+        """Remove all acknowledged alerts from the system.
+
+        Returns:
+            Number of alerts removed.
+        """
+        original_count = len(self.alerts)
+        self.alerts = [a for a in self.alerts if not a.acknowledged]
+        return original_count - len(self.alerts)
